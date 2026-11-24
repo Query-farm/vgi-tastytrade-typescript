@@ -1,0 +1,49 @@
+# name: test/sql/tastytrade_chains.test
+# description: Flattened, future and nested option chains
+# group: [tastytrade]
+#
+# Runs offline against test/mock_tastytrade/server.ts (ci/run-integration.sh
+# starts it and points the worker at it with VGI_TASTYTRADE_API_URL).
+
+require vgi
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_MOCK_API
+
+statement ok
+ATTACH 'tastytrade' (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret 'test-secret', refresh_token 'test-refresh', is_test true);
+
+# Contracts come back sorted by expiration, keeping the API order within one.
+query TTTT
+SELECT expiration_date, strike_price, option_type, streamer_symbol FROM tastytrade.main.option_chain('SPY');
+----
+2026-12-18	600.000000000000	C	.SPY261218C600
+2026-12-18	600.000000000000	P	.SPY261218P600
+2026-12-18	605.500000000000	C	.SPY261218C605.5
+2027-01-15	600.000000000000	C	.SPY270115C600
+
+# One chain per input row; underlying_symbol is the requested value.
+query TI
+SELECT c.underlying_symbol, count(*)
+FROM (VALUES ('SPY'), ('spy'), ('NONE')) u(sym), LATERAL tastytrade.main.option_chain(u.sym) c
+GROUP BY 1 ORDER BY 1;
+----
+SPY	4
+spy	4
+
+query TTTT
+SELECT symbol, option_type, exchange, is_vanilla FROM tastytrade.main.future_option_chain('/ES') ORDER BY option_type;
+----
+./ESZ6 EW3X6 261120C6000	C	CME	true
+./ESZ6 EW3X6 261120P6000	P	CME	true
+
+query TTITT
+SELECT expiration_date, strike_price, days_to_expiration, call, put_streamer_symbol
+FROM tastytrade.main.nested_option_chain('SPY') ORDER BY strike_price;
+----
+2026-12-18	600.000000000000	24	SPY   261218C00600000	.SPY261218P600
+2026-12-18	605.500000000000	24	SPY   261218C00605500	.SPY261218P605.5

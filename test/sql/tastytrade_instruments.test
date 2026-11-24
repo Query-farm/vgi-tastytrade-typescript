@@ -1,0 +1,98 @@
+# name: test/sql/tastytrade_instruments.test
+# description: Per-row instrument lookups and instrument enumerations
+# group: [tastytrade]
+#
+# Runs offline against test/mock_tastytrade/server.ts (ci/run-integration.sh
+# starts it and points the worker at it with VGI_TASTYTRADE_API_URL).
+
+require vgi
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_MOCK_API
+
+statement ok
+ATTACH 'tastytrade' (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret 'test-secret', refresh_token 'test-refresh', is_test true);
+
+# A literal symbol is one input row.
+query TTTTRT
+SELECT symbol, description, is_etf, lendability, borrow_rate, streamer_symbol FROM tastytrade.main.equities('SPY');
+----
+SPY	SPDR S&P 500 ETF Trust	true	Easy To Borrow	0.0	SPY
+
+# LATERAL: one lookup per input row, matched case-insensitively; NULL, blank
+# and unknown symbols produce no rows (like an inner join).
+query TTT
+SELECT t.sym, e.symbol, e.is_etf
+FROM (VALUES ('SPY'), ('aapl'), (NULL), ('  '), ('ZZZZ'), ('SPY')) t(sym), LATERAL tastytrade.main.equities(t.sym) e
+ORDER BY ALL;
+----
+SPY	SPY	true
+SPY	SPY	true
+aapl	AAPL	false
+
+query TTTTIT
+SELECT symbol, option_type, strike_price, expiration_date, shares_per_contract, streamer_symbol
+FROM tastytrade.main.options('SPY   261218C00600000');
+----
+SPY   261218C00600000	C	600.000000000000	2026-12-18	100	.SPY261218C600
+
+query TTTRT
+SELECT symbol, instrument_type, product_code, tick_size, expiration_date FROM tastytrade.main.futures('/ESZ6');
+----
+/ESZ6	Future	ES	0.25	2026-12-18
+
+query TT
+SELECT symbol, short_description
+FROM (VALUES ('BTC/USD'), ('ETH/USD')) t(sym), LATERAL tastytrade.main.cryptocurrencies(t.sym) ORDER BY 1;
+----
+BTC/USD	Bitcoin
+ETH/USD	Ethereum
+
+query TT
+SELECT symbol, listed_market FROM tastytrade.main.warrants('RXRXW');
+----
+RXRXW	XNAS
+
+# all_equities pages through every page (two per page in the mock).
+query T
+SELECT symbol FROM tastytrade.main.all_equities() ORDER BY 1;
+----
+AAPL
+QQQ
+SPY
+
+query T
+SELECT symbol FROM tastytrade.main.all_equities(lendability => 'Locate Required');
+----
+QQQ
+
+# lendability is constrained to its documented choices.
+statement error
+SELECT * FROM tastytrade.main.all_equities(lendability => 'Free');
+----
+<REGEX>:.*
+
+query I
+SELECT count(*) FROM tastytrade.main.all_cryptocurrencies();
+----
+2
+
+query TTTT
+SELECT root_symbol, code, exchange, cash_settled FROM tastytrade.main.all_future_products();
+----
+/ES	ES	CME	true
+
+query TT
+SELECT symbol, description FROM tastytrade.main.search(query => 'apple');
+----
+AAPL	Apple Inc. - Common Stock
+
+# A failing search yields no rows rather than an error.
+query I
+SELECT count(*) FROM tastytrade.main.search(query => 'boom');
+----
+0

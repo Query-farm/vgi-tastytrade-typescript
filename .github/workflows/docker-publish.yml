@@ -52,7 +52,8 @@ jobs:
     uses: Query-farm/vgi-actions/.github/workflows/docker-publish.yml@v1
     secrets: inherit
     with:
-      image_name: vgi-starter-worker
+      # Distinct from the Python worker's vgi-tastytrade image.
+      image_name: vgi-tastytrade-typescript-worker
       # Nothing to language-import in a Bun image; the /health boot smoke still runs.
       smoke_import: ""
       health_port: "8000"

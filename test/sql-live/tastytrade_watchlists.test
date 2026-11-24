@@ -1,0 +1,58 @@
+# name: test/sql-live/tastytrade_watchlists.test
+# description: Public and user watchlists from the live API
+# group: [vgi_tastytrade]
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_CLIENT_SECRET
+
+require-env TASTYTRADE_REFRESH_TOKEN
+
+require-env TASTYTRADE_IS_TEST
+
+require vgi
+
+statement ok
+ATTACH 'tastytrade' AS tastytrade (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+# The worker reads credentials only from a DuckDB secret (never its environment);
+# the tastytrade secret type exists once the worker is attached.
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret '{TASTYTRADE_CLIENT_SECRET}', refresh_token '{TASTYTRADE_REFRESH_TOKEN}', is_test {TASTYTRADE_IS_TEST});
+
+# ---------------------------------------------------------------------------
+# public_watchlists — tastytrade publishes curated public watchlists; these
+# do not depend on the authenticated account.
+# ---------------------------------------------------------------------------
+query I
+SELECT count(*) >= 1 FROM tastytrade.public_watchlists();
+----
+true
+
+# Each entry names its watchlist and a symbol.
+query I
+SELECT coalesce(bool_and(watchlist IS NOT NULL AND symbol IS NOT NULL), true)
+FROM tastytrade.public_watchlists();
+----
+true
+
+# A named public watchlist ("tasty Ideas") has historically been present; assert
+# that at least one distinct watchlist name exists rather than a specific one.
+query I
+SELECT count(DISTINCT watchlist) >= 1 FROM tastytrade.public_watchlists();
+----
+true
+
+# ---------------------------------------------------------------------------
+# watchlists — the account's own watchlists; a well-formed, possibly-empty set.
+# ---------------------------------------------------------------------------
+query I
+SELECT count(*) >= 0 FROM tastytrade.watchlists();
+----
+true
+
+query I
+SELECT coalesce(bool_and(watchlist IS NOT NULL AND symbol IS NOT NULL), true)
+FROM tastytrade.watchlists();
+----
+true

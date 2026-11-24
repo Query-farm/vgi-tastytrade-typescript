@@ -6,12 +6,12 @@ FROM oven/bun:1.3-slim
 
 ARG VERSION=0.0.0
 ARG GIT_COMMIT=unknown
-LABEL org.opencontainers.image.title="vgi-starter-worker" \
-      org.opencontainers.image.description="A VGI worker for DuckDB" \
-      org.opencontainers.image.source="https://github.com/Query-farm/vgi-starter-typescript" \
+LABEL org.opencontainers.image.title="vgi-tastytrade-typescript-worker" \
+      org.opencontainers.image.description="Read-only tastytrade brokerage data in DuckDB SQL (VGI worker, TypeScript)" \
+      org.opencontainers.image.source="https://github.com/Query-farm/vgi-tastytrade-typescript" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${GIT_COMMIT}" \
-      org.opencontainers.image.licenses="0BSD"
+      org.opencontainers.image.licenses="MIT"
 
 ENV NODE_ENV=production PORT=8000
 WORKDIR /app

@@ -1,0 +1,10 @@
+name = "vgi-tastytrade-typescript"
+main = "src/cf.ts"
+compatibility_date = "2025-06-01"
+# node:crypto (credential-identity hashing) and process.env.
+compatibility_flags = ["nodejs_compat"]
+
+# VGI_SIGNING_KEY is a Wrangler secret (wrangler secret put VGI_SIGNING_KEY).
+# It seals per-request state tokens and the ATTACH payload; it must be stable,
+# because Workers isolates don't share in-memory state. The Worker holds no
+# tastytrade credentials: every caller brings a `tastytrade` DuckDB secret.

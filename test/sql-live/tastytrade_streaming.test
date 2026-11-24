@@ -1,0 +1,105 @@
+# name: test/sql-live/tastytrade_streaming.test
+# description: DXLink streaming snapshots — quotes, greeks, candles, time & sales
+# group: [vgi_tastytrade]
+#
+# quotes/greeks emit exactly one row per requested streamer symbol (NULL-filled
+# when no live event arrives, e.g. outside market hours), so the row counts are
+# deterministic regardless of the session. candles/time_and_sales are historical
+# and may be empty depending on the dxFeed retention window, so they are asserted
+# only for well-formedness.
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_CLIENT_SECRET
+
+require-env TASTYTRADE_REFRESH_TOKEN
+
+require-env TASTYTRADE_IS_TEST
+
+require vgi
+
+statement ok
+ATTACH 'tastytrade' AS tastytrade (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+# The worker reads credentials only from a DuckDB secret (never its environment);
+# the tastytrade secret type exists once the worker is attached.
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret '{TASTYTRADE_CLIENT_SECRET}', refresh_token '{TASTYTRADE_REFRESH_TOKEN}', is_test {TASTYTRADE_IS_TEST});
+
+# ---------------------------------------------------------------------------
+# quotes — one row per requested streamer symbol. Equity streamer symbols equal
+# the ticker (SPY, QQQ).
+# ---------------------------------------------------------------------------
+query I
+SELECT count(*) FROM tastytrade.quotes('SPY');
+----
+1
+
+query I
+SELECT symbol FROM tastytrade.quotes('SPY');
+----
+SPY
+
+query I
+SELECT count(*) FROM (VALUES ('SPY'), ('QQQ')) t(sym), LATERAL tastytrade.quotes(t.sym);
+----
+2
+
+# Bid/ask sizes, when a quote is present, are non-negative.
+query I
+SELECT coalesce(bool_and(coalesce(bid_size, 0) >= 0 AND coalesce(ask_size, 0) >= 0), true)
+FROM (VALUES ('SPY'), ('QQQ')) t(sym), LATERAL tastytrade.quotes(t.sym);
+----
+true
+
+# ---------------------------------------------------------------------------
+# greeks — one row per requested option streamer symbol.
+# ---------------------------------------------------------------------------
+# The contract comes from the live chain (a hard-coded symbol expires and then
+# only ever returns a NULL row).
+statement ok
+CREATE TEMP TABLE near_calls AS
+SELECT streamer_symbol FROM tastytrade.option_chain('SPY')
+WHERE option_type = 'C' AND days_to_expiration > 0
+ORDER BY expiration_date, abs(strike_price - 600) LIMIT 3;
+
+query I
+SELECT count(*) FROM near_calls c, LATERAL tastytrade.greeks(c.streamer_symbol) g;
+----
+3
+
+# Every requested contract reports greeks, with delta in [0, 1] for a call.
+query I
+SELECT count(*) = 3 AND bool_and(g.delta BETWEEN 0 AND 1) AND bool_and(g.symbol = c.streamer_symbol)
+FROM near_calls c, LATERAL tastytrade.greeks(c.streamer_symbol) g;
+----
+true
+
+# ---------------------------------------------------------------------------
+# candles — historical OHLC bars; well-formed (may be empty by retention).
+# ---------------------------------------------------------------------------
+query I
+SELECT count(*) >= 0 FROM tastytrade.candles('SPY', period => '1d');
+----
+true
+
+# Where candles exist, high >= low and the symbol is populated.
+query I
+SELECT coalesce(bool_and(high >= low AND symbol IS NOT NULL), true)
+FROM tastytrade.candles('SPY', period => '1d');
+----
+true
+
+# ---------------------------------------------------------------------------
+# time_and_sales — recent trade prints; well-formed (may be empty off-hours).
+# ---------------------------------------------------------------------------
+query I
+SELECT count(*) >= 0 FROM tastytrade.time_and_sales('SPY');
+----
+true
+
+query I
+SELECT coalesce(bool_and(size >= 0), true)
+FROM tastytrade.time_and_sales('SPY');
+----
+true

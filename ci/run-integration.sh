@@ -12,13 +12,14 @@
 #                     `PORT:<n>` on stdout once listening.
 # Optional:
 #   TRANSPORT         stdio | launch | http                        (default: stdio)
+#   WORKER_URL        with TRANSPORT=http: test this running worker (e.g. a deployed
+#                     Cloudflare Worker) instead of starting $WORKER
 #   HAYBARN_UNITTEST  path to haybarn-unittest   (default: the one on PATH)
-#   PYTHON            command for the mock API, may contain spaces (default: python3)
 #   MIN_EXECUTED      fail if fewer test cases ran (default: 1)
 #   EXPECTED_SKIP_REASONS  newline-separated skip reasons that are allowed,
-#                     e.g. "require-env STARTER_LIVE". Any other skip fails.
-#   RECIPES_WORKER    command that runs a recipe by name (`$RECIPES_WORKER <recipe>`);
-#                     when set, examples/test/*.test run too (stdio/launch only)
+#                     e.g. "require-env TASTYTRADE_LIVE". Any other skip fails.
+#   SQL_TEST_DIR      directory of .test files, relative to the repo (default: test/sql;
+#                     test/sql-live holds the live-account tier)
 #   WARMUP_TIMEOUT    seconds allowed for the extension install (default: 300)
 #   KEEP_STAGE=1      keep the staged test tree for debugging
 #
@@ -35,10 +36,9 @@
 # a config that disables error-skipping and fails on any unexpected skip.
 set -euo pipefail
 
-: "${WORKER:?absolute path to the worker executable}"
+: "${WORKER:=${WORKER_URL:?WORKER (worker executable) or WORKER_URL (running HTTP worker) is required}}"
 TRANSPORT="${TRANSPORT:-stdio}"
 HAYBARN_UNITTEST="${HAYBARN_UNITTEST:-$(command -v haybarn-unittest || true)}"
-PYTHON="${PYTHON:-python3}"
 MIN_EXECUTED="${MIN_EXECUTED:-1}"
 [ -n "$HAYBARN_UNITTEST" ] || { echo "::error::haybarn-unittest not found (make tools)"; exit 1; }
 
@@ -72,22 +72,32 @@ start_server() {
   echo "::error::'$*' never printed PORT:<n>"; cat "$log"; return 1
 }
 
-# The mock APIs fetch_items is tested against. The plain one rate-limits every
-# page once (429 + Retry-After) so the retry path is always exercised.
-unset STARTER_API_TOKEN
-MOCK_API_FLAKY=1 start_server "$STAGE/mock.log" $PYTHON "$REPO/test/mock_api/server.py"
-export STARTER_MOCK_API="http://127.0.0.1:$PORT"
-MOCK_API_TOKEN=test-token start_server "$STAGE/mock-auth.log" $PYTHON "$REPO/test/mock_api/server.py"
-export STARTER_MOCK_API_AUTH="http://127.0.0.1:$PORT"
+# The offline tastytrade mock (REST + DXLink) the SQL suite runs against. The
+# worker honours VGI_TASTYTRADE_API_URL only for a loopback URL; every transport's
+# worker process inherits it from this environment.
+# The live tier (SQL_TEST_DIR=test/sql-live) talks to the real API instead.
+if [ "${SQL_TEST_DIR:-test/sql}" = "test/sql" ]; then
+  start_server "$STAGE/mock.log" bun "$REPO/test/mock_tastytrade/server.ts"
+  export VGI_TASTYTRADE_API_URL="http://127.0.0.1:$PORT"
+  export TASTYTRADE_MOCK_API="$VGI_TASTYTRADE_API_URL"
+else
+  unset VGI_TASTYTRADE_API_URL
+fi
 
 HTTP=0
 case "$TRANSPORT" in
-  stdio)  export STARTER_WORKER="$WORKER" ;;
-  launch) export STARTER_WORKER="launch:$WORKER" ;;
+  stdio)  export TASTYTRADE_WORKER="$WORKER" ;;
+  launch) export TASTYTRADE_WORKER="launch:$WORKER" ;;
   http)
     HTTP=1
-    start_server "$STAGE/worker.log" "$WORKER" --http --port 0
-    export STARTER_WORKER="http://127.0.0.1:$PORT"
+    if [ -n "${WORKER_URL:-}" ]; then
+      # An already-running worker (e.g. a deployed Cloudflare Worker).
+      export TASTYTRADE_WORKER="$WORKER_URL"
+    else
+      start_server "$STAGE/worker.log" "$WORKER" --http --port 0
+      WORKER_PID="${PIDS[${#PIDS[@]}-1]}"
+      export TASTYTRADE_WORKER="http://127.0.0.1:$PORT"
+    fi
     ;;
   *) echo "::error::unknown TRANSPORT=$TRANSPORT (expected stdio|launch|http)"; exit 1 ;;
 esac
@@ -95,10 +105,7 @@ esac
 # Stage the tests, rewriting `require vgi` into a signed INSTALL + LOAD (the
 # standalone runner links no extensions) and loading httpfs for HTTP workers.
 mkdir -p "$STAGE/test/sql"
-TEST_FILES=("$REPO"/test/sql/*.test)
-if [ -n "${RECIPES_WORKER:-}" ] && [ "$HTTP" = "0" ]; then
-  TEST_FILES+=("$REPO"/examples/test/*.test)
-fi
+TEST_FILES=("$REPO"/${SQL_TEST_DIR:-test/sql}/*.test)
 for f in "${TEST_FILES[@]}"; do
   awk -v http="$HTTP" '
     /^require[ \t]+vgi[ \t]*$/ {
@@ -136,10 +143,10 @@ fi
 rm -f "$STAGE/test/_warm.test"
 
 cat > "$STAGE/no_error_skip.json" <<'EOF'
-{"skip_error_messages": ["__vgi_starter_never_matches__"]}
+{"skip_error_messages": ["__vgi_tastytrade_never_matches__"]}
 EOF
 
-echo "Running test/sql over $TRANSPORT (worker: $STARTER_WORKER)"
+echo "Running test/sql over $TRANSPORT (worker: $TASTYTRADE_WORKER)"
 LOG="$STAGE/unittest.log"
 rc=0
 ( cd "$STAGE" && "$HAYBARN_UNITTEST" --keep-home --test-dir "$STAGE" \
@@ -166,7 +173,7 @@ echo "executed $executed of $total test files over $TRANSPORT ($skipped skipped)
 if [ "$executed" -lt "$MIN_EXECUTED" ]; then
   echo "::error::only $executed test files ran (MIN_EXECUTED=$MIN_EXECUTED)"; rc=1
 fi
-if [ "$HTTP" = "1" ] && ! kill -0 "${PIDS[2]}" 2>/dev/null; then
+if [ -n "${WORKER_PID:-}" ] && ! kill -0 "$WORKER_PID" 2>/dev/null; then
   echo "::error::the HTTP worker died during the run:"; cat "$STAGE/worker.log"; rc=1
 fi
 exit "$rc"

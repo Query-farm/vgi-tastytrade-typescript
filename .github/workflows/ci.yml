@@ -41,11 +41,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # template-only:start
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        # template-only:end
         # macOS minutes cost 10x on private repos; add macos-latest here when you need it.
-        # fork-only: os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         transport: [stdio, launch, http]
         exclude:
           - os: windows-latest
@@ -69,19 +66,39 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
             # DuckDB can't exec the sh wrappers in bin/ on Windows, so compile
-            # the worker and the recipe runner into standalone executables.
-            bun build src/worker.ts --compile --outfile dist/vgi-starter-worker.exe
-            bun build examples/run.ts --compile --outfile dist/run-recipe.exe
-            WORKER="$(cygpath -m "$PWD/dist/vgi-starter-worker.exe")"
-            RECIPES_WORKER="$(cygpath -m "$PWD/dist/run-recipe.exe")"
+            # the worker into a standalone executable.
+            bun build src/worker.ts --compile --outfile dist/vgi-tastytrade-worker.exe
+            WORKER="$(cygpath -m "$PWD/dist/vgi-tastytrade-worker.exe")"
             HAYBARN_UNITTEST="$PWD/.tools/Scripts/haybarn-unittest.exe"
           else
-            WORKER="$PWD/bin/vgi-starter-worker"
-            RECIPES_WORKER="$PWD/bin/run-recipe"
+            WORKER="$PWD/bin/vgi-tastytrade-worker"
             HAYBARN_UNITTEST="$PWD/.tools/bin/haybarn-unittest"
           fi
-          export WORKER RECIPES_WORKER HAYBARN_UNITTEST
-          TRANSPORT=${{ matrix.transport }} PYTHON="uv run --no-project python" ci/run-integration.sh
+          export WORKER HAYBARN_UNITTEST
+          # The suite runs offline against test/mock_tastytrade (started by the script).
+          TRANSPORT=${{ matrix.transport }} ci/run-integration.sh
+
+  cloudflare:
+    name: SQL tests on workerd (Cloudflare Workers build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+      - run: bun install --frozen-lockfile
+      - name: Bundle for Workers (flechette backend)
+        run: bun x wrangler deploy --dry-run --outdir dist/cf
+      - name: Install the SQL test runner
+        run: |
+          uv venv .tools
+          uv pip install -p .tools "haybarn-unittest==${HAYBARN_VERSION}"
+      - name: Run test/sql against wrangler dev
+        run: |
+          WORKER="$PWD/ci/cf-dev-worker.sh" HAYBARN_UNITTEST="$PWD/.tools/bin/haybarn-unittest" \
+            TRANSPORT=http ci/run-integration.sh
 
   metadata:
     name: Metadata quality (vgi-lint)
@@ -95,10 +112,11 @@ jobs:
         run: python3 -c 'import tomllib; print("fail_on=" + tomllib.load(open("vgi-lint.toml", "rb")).get("fail_on", "error"))' >> "$GITHUB_OUTPUT"
       - uses: Query-farm/vgi-lint-check@v2
         with:
-          location: ${{ github.workspace }}/bin/vgi-starter-worker
+          location: ${{ github.workspace }}/bin/vgi-tastytrade-worker
           # Set in vgi-lint.toml, so local runs and CI agree.
           fail-on: ${{ steps.lintcfg.outputs.fail_on }}
-          # Set to false if your examples need real credentials or network access.
+          # Binding the examples needs no credentials (the secret is only read when a
+          # query runs), so the behavioural tier stays on.
           execute: true
 
   docker:

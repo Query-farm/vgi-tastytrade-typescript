@@ -1,0 +1,239 @@
+# name: test/sql/tastytrade_extended.test
+# description: Orders, customer, extra instruments, corporate events, rates, more DXLink events, filters
+# group: [tastytrade]
+#
+# Runs offline against test/mock_tastytrade/server.ts (ci/run-integration.sh
+# starts it and points the worker at it with VGI_TASTYTRADE_API_URL).
+
+require vgi
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_MOCK_API
+
+statement ok
+ATTACH 'tastytrade' (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret 'test-secret', refresh_token 'test-refresh', is_test true);
+
+# ------------------------------------------------------------------ orders
+
+# 205 orders: the order endpoints cap per-page at 200, so this needs two pages.
+query II
+SELECT count(*), count(DISTINCT id) FROM tastytrade.main.orders();
+----
+205	205
+
+# Debit prices are negative; legs are summarized; updated_at arrives as epoch ms.
+query ITTTITT
+SELECT id, status, price, legs, leg_count, replaces_order_id IS NULL, updated_at = TIMESTAMPTZ '2026-11-18 15:30:00+00'
+FROM tastytrade.main.orders() WHERE id IN (1001, 1002) ORDER BY id;
+----
+1001	Filled	-500.120000000000	Buy to Open 100 SPY	1	true	true
+1002	Cancelled	230.000000000000	Buy to Open 100 AAPL	1	false	true
+
+query I
+SELECT id FROM tastytrade.main.orders(status => 'Filled');
+----
+1001
+
+query I
+SELECT id FROM tastytrade.main.orders(underlying_symbol => 'AAPL');
+----
+1002
+
+query I
+SELECT count(*) FROM tastytrade.main.orders(start_date => DATE '2026-11-01');
+----
+2
+
+query ITT
+SELECT id, price, cancellable FROM tastytrade.main.orders(live => true);
+----
+3001	-590.500000000000	true
+
+statement error
+SELECT * FROM tastytrade.main.orders(status => 'Done');
+----
+<REGEX>:.*
+
+# Fills aggregate per leg: (60 @ 500.00 + 40 @ 500.30) / 100 = 500.12.
+query IIRRTTT
+SELECT order_id, fill_count, filled_quantity, remaining_quantity, average_fill_price,
+       first_filled_at = TIMESTAMPTZ '2026-11-18 15:30:00+00', last_filled_at = TIMESTAMPTZ '2026-11-18 15:30:02+00'
+FROM tastytrade.main.order_legs(status => 'Filled');
+----
+1001	2	100.0	0.0	500.120000000000	true	true
+
+query ITITIT
+SELECT id, type, order_count, order_ids, trigger_order_id, statuses FROM tastytrade.main.complex_orders();
+----
+77	OTOCO	2	[4002, 4003]	4001	[Live, Live]
+
+query I
+SELECT count(*) FROM tastytrade.main.complex_orders(live => true);
+----
+1
+
+# ------------------------------------------------------------------ customer
+
+query TTTTT
+SELECT first_name, last_name, email, is_professional, permitted_account_types FROM tastytrade.main.customer();
+----
+Ada	Lovelace	ada@example.com	false	[Individual, Roth IRA]
+
+# Tax number, birth date, addresses, phones and suitability are never exposed.
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM tastytrade.main.customer())
+WHERE column_name SIMILAR TO '.*(tax|birth|address|phone|worth|income|suitability).*';
+----
+0
+
+# ------------------------------------------------------------------ filters on existing functions
+
+query I
+SELECT count(*) FROM tastytrade.main.positions(account_number => '5WX00001', include_closed => true);
+----
+3
+
+query TT
+SELECT symbol, mark_price FROM tastytrade.main.positions(account_number => '5WX00001', include_marks => true) ORDER BY symbol;
+----
+SPY	601.000000000000
+SPY   261218C00600000	11.500000000000
+
+query I
+SELECT id FROM tastytrade.main.transactions(transaction_type => 'Trade');
+----
+3
+
+query I
+SELECT id FROM tastytrade.main.transactions(underlying_symbol => 'SPY', action => 'Buy to Open');
+----
+3
+
+query I
+SELECT count(*) FROM tastytrade.main.transactions(symbol => 'NONE');
+----
+0
+
+query TT
+SELECT date, day_type FROM tastytrade.main.market_calendar(exchange => 'CME') ORDER BY date;
+----
+2026-11-27	half_day
+2026-12-24	half_day
+2026-12-25	holiday
+
+statement error
+SELECT * FROM tastytrade.main.market_calendar(exchange => 'NASDAQ');
+----
+<REGEX>:.*
+
+# ------------------------------------------------------------------ more instruments
+
+query TTT
+SELECT symbol, expiration_date, active_month FROM tastytrade.main.future_contracts('/ES') ORDER BY expiration_date;
+----
+/ESZ6	2026-12-18	true
+/ESH7	2027-03-19	false
+/ESM7	2027-06-18	false
+
+query TTTR
+SELECT symbol, strike_price, maturity_date, multiplier FROM tastytrade.main.future_options('./ESZ6 EW3X6 261120C6000');
+----
+./ESZ6 EW3X6 261120C6000	6000.000000000000	2026-12-18	1.0
+
+query TTTT
+SELECT option_root_symbol, strike_price, call, put_streamer_symbol FROM tastytrade.main.nested_future_option_chain('/ES') ORDER BY strike_price;
+----
+EW3	6000.000000000000	./ESZ6 EW3X6 261120C6000	./EW3X26P6000:XCME
+EW3	6005.000000000000	./ESZ6 EW3X6 261120C6005	./EW3X26P6005:XCME
+
+query TTT
+SELECT root_symbol, expiration_type, future_description FROM tastytrade.main.all_future_option_products() WHERE future_root_symbol = '/ES';
+----
+EW3	Weekly	E-Mini S&P 500
+
+query TT
+SELECT symbol, streamer_symbol FROM tastytrade.main.currency_pairs() ORDER BY symbol;
+----
+EUR/USD	EUR/USD:AFX
+USD/JPY	USD/JPY:AFX
+
+query TTI
+SELECT instrument_type, symbol, value FROM tastytrade.main.quantity_precisions() ORDER BY instrument_type;
+----
+Cryptocurrency	BTC/USD	8
+Equity	NULL	0
+
+# ------------------------------------------------------------------ corporate events, IV term structure, rates
+
+query IT
+SELECT count(*), sum(amount) FROM tastytrade.main.dividends('SPY');
+----
+3	5.388834000000
+
+query TTT
+SELECT occurred_date, eps, normalized_eps FROM tastytrade.main.earnings('AAPL', start_date => DATE '2025-09-01') ORDER BY occurred_date;
+----
+2025-10-30	1.850000000000	1.850000000000
+2026-01-29	2.400000000000	NULL
+
+query TTTTT
+SELECT symbol, expected_report_date, time_of_day, estimated, consensus_estimate
+FROM (VALUES ('SPY'), ('QQQ')) t(s), LATERAL tastytrade.main.earnings_report(t.s);
+----
+SPY	2027-01-22	AMC	true	1.980000000000
+
+query TTR
+SELECT expiration_date, option_chain_type, implied_volatility FROM tastytrade.main.option_expiration_iv('SPY') ORDER BY expiration_date;
+----
+2026-12-18	Standard	0.1421
+2026-12-19	Non-standard	NULL
+2027-01-15	Standard	0.1533
+
+# Public endpoint: the worker sends no credentials (the mock rejects any).
+query R
+SELECT risk_free_rate FROM tastytrade.main.risk_free_rate();
+----
+0.0425
+
+# ------------------------------------------------------------------ more DXLink events
+
+query TTTTI
+SELECT t.s, s.day_high_price, s.day_close_price, s.prev_day_close_price, s.open_interest
+FROM (VALUES ('SPY'), ('.SPY261218C600')) t(s), LATERAL tastytrade.main.summaries(t.s) s ORDER BY 1;
+----
+.SPY261218C600	13.000000000000	12.750000000000	12.000000000000	15234
+SPY	720.921000000000	NULL	722.290000000000	0
+
+query TTTTT
+SELECT symbol, trading_status, status_reason, high_52_week_price, low_52_week_price FROM tastytrade.main.profiles('SPY');
+----
+SPY	ACTIVE	NULL	781.620000000000	629.280000000000
+
+query TRR
+SELECT symbol, put_call_ratio, volatility FROM tastytrade.main.underlying_stats('SPY');
+----
+SPY	1.5	0.15
+
+query TTTR
+SELECT symbol, price, underlying_price, delta FROM tastytrade.main.theo_prices('.SPY261218C600');
+----
+.SPY261218C600	12.800000000000	600.110000000000	0.52
+
+query TTITT
+SELECT symbol, price, size, tick_direction, time = TIMESTAMPTZ '2026-11-20 14:30:03+00'
+FROM (VALUES ('SPY'), ('NOTRADE')) t(s), LATERAL tastytrade.main.trades(t.s) ORDER BY 1;
+----
+NOTRADE	NULL	NULL	NULL	NULL
+SPY	600.110000000000	100	ZERO_UP	true
+
+# ------------------------------------------------------------------ pairs watchlists
+
+query TTTII
+SELECT watchlist, left_symbol, right_symbol, left_quantity, right_quantity FROM tastytrade.main.pairs_watchlists() ORDER BY left_symbol;
+----
+Index Pairs	IWM	SPY	2	1
+Index Pairs	SPY	QQQ	1	1

@@ -1,0 +1,47 @@
+# name: test/sql-live/tastytrade_metrics.test
+# description: Market metrics for a well-known symbol from the live API
+# group: [vgi_tastytrade]
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_CLIENT_SECRET
+
+require-env TASTYTRADE_REFRESH_TOKEN
+
+require-env TASTYTRADE_IS_TEST
+
+require vgi
+
+statement ok
+ATTACH 'tastytrade' AS tastytrade (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+# The worker reads credentials only from a DuckDB secret (never its environment);
+# the tastytrade secret type exists once the worker is attached.
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret '{TASTYTRADE_CLIENT_SECRET}', refresh_token '{TASTYTRADE_REFRESH_TOKEN}', is_test {TASTYTRADE_IS_TEST});
+
+query I
+SELECT count(*) >= 1 FROM tastytrade.market_metrics('SPY');
+----
+true
+
+query I
+SELECT symbol FROM tastytrade.market_metrics('SPY');
+----
+SPY
+
+# IV rank, when present, is a fraction in [0, 1].
+query I
+SELECT coalesce(implied_volatility_index_rank BETWEEN 0 AND 1, true)
+FROM tastytrade.market_metrics('SPY');
+----
+true
+
+# LATERAL — one metrics row per input row, matched to the right symbol; a symbol
+# the API does not know and a NULL input produce no row (1 -> 0).
+query I
+SELECT string_agg(m.symbol, ',' ORDER BY t.n)
+FROM (VALUES (1, 'SPY'), (2, 'NOTAREALSYMBOLX'), (3, NULL), (4, 'QQQ')) t(n, sym),
+     LATERAL tastytrade.market_metrics(t.sym) m;
+----
+SPY,QQQ

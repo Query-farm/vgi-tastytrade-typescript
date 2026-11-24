@@ -1,0 +1,123 @@
+# name: test/sql/accounts.test
+# description: Account, balance, position, history, margin and fee functions
+# group: [tastytrade]
+#
+# Runs offline against test/mock_tastytrade/server.ts (ci/run-integration.sh
+# starts it and points the worker at it with VGI_TASTYTRADE_API_URL).
+
+require vgi
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_MOCK_API
+
+statement ok
+ATTACH 'tastytrade' (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+# Credentials come only from a tastytrade secret, created after ATTACH.
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret 'test-secret', refresh_token 'test-refresh', is_test true);
+
+# Closed accounts are filtered out.
+query TTTTT
+SELECT account_number, nickname, account_type_name, margin_or_cash, is_futures_approved
+FROM tastytrade.main.accounts() ORDER BY account_number;
+----
+5WX00001	Main	Individual	Margin	true
+5WX00002	NULL	Roth IRA	Cash	false
+
+query TT
+SELECT opened_at, created_at = TIMESTAMPTZ '2019-05-21 19:23:44.123+00'
+FROM tastytrade.main.accounts() WHERE account_number = '5WX00001';
+----
+2019-05-21	true
+
+# Without an account_number, account functions span every account. Debit
+# effects are signed, and money keeps its full decimal precision.
+query TTT
+SELECT account_number, net_liquidating_value, pending_cash FROM tastytrade.main.balances() ORDER BY 1;
+----
+5WX00001	61234.567890123456	-12.340000000000
+5WX00002	2300.000000000000	-12.340000000000
+
+query T
+SELECT net_liquidating_value FROM tastytrade.main.balances(account_number => '5WX00002');
+----
+2300.000000000000
+
+query TTRTT
+SELECT account_number, symbol, quantity, realized_day_gain, instrument_type
+FROM tastytrade.main.positions() ORDER BY account_number, symbol;
+----
+5WX00001	SPY	100.0	-15.500000000000	Equity
+5WX00001	SPY   261218C00600000	2.0	0.000000000000	Equity Option
+5WX00002	AAPL	10.0	0.000000000000	Equity
+
+query I
+SELECT count(*) FROM tastytrade.main.positions(account_number => '5WX00001');
+----
+2
+
+# Transactions page through every page (the mock serves two per page).
+query ITTTT
+SELECT id, transaction_type, value, net_value, commission FROM tastytrade.main.transactions() ORDER BY id;
+----
+1	Money Movement	-5.000000000000	-5.000000000000	NULL
+2	Money Movement	60000.000000000000	60000.000000000000	NULL
+3	Trade	-50012.000000000000	-50013.500000000000	-1.000000000000
+
+# A 19-digit integer survives JSON parsing exactly.
+query I
+SELECT order_id FROM tastytrade.main.transactions() WHERE id = 3;
+----
+9007199254740993
+
+query I
+SELECT id FROM tastytrade.main.transactions(start_date => DATE '2026-11-01', end_date => DATE '2026-11-15') ORDER BY id;
+----
+2
+
+query TTT
+SELECT account_number, close, time = TIMESTAMPTZ '2026-09-30 07:00:00+00'
+FROM tastytrade.main.nlv_history(lookback => INTERVAL '6 months') ORDER BY account_number, time;
+----
+5WX00001	105.500000000000	false
+5WX00001	119.250000000000	true
+5WX00002	105.500000000000	false
+
+query I
+SELECT count(*) FROM tastytrade.main.nlv_history(account_number => '5WX00001');
+----
+2
+
+query TTTI
+SELECT account_number, options_level, is_in_margin_call, day_trade_count
+FROM tastytrade.main.trading_status() ORDER BY 1;
+----
+5WX00001	No Restrictions	false	1
+5WX00002	No Restrictions	false	1
+
+query TTT
+SELECT margin_requirement, margin_equity, initial_requirement
+FROM tastytrade.main.margin_requirements(account_number => '5WX00001');
+----
+-250.000000000000	6000.000000000000	NULL
+
+query TT
+SELECT snapshot_date, net_liquidating_value
+FROM tastytrade.main.balance_snapshots(account_number => '5WX00001', start_date => DATE '2026-11-19') ORDER BY 1;
+----
+2026-11-19	1010.000000000000
+2026-11-20	1020.000000000000
+
+query TTT
+SELECT account_number, day, total_fees FROM tastytrade.main.total_fees(day => DATE '2026-06-30') ORDER BY 1;
+----
+5WX00001	2026-06-30	-3.250000000000
+5WX00002	2026-06-30	-3.250000000000
+
+# An unknown account surfaces the API's status code.
+statement error
+SELECT * FROM tastytrade.main.balances(account_number => 'NOPE');
+----
+<REGEX>:.*HTTP 404.*

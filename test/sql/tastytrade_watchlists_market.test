@@ -1,0 +1,55 @@
+# name: test/sql/tastytrade_watchlists_market.test
+# description: Watchlists, market calendar and market sessions
+# group: [tastytrade]
+#
+# Runs offline against test/mock_tastytrade/server.ts (ci/run-integration.sh
+# starts it and points the worker at it with VGI_TASTYTRADE_API_URL).
+
+require vgi
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_MOCK_API
+
+statement ok
+ATTACH 'tastytrade' (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret 'test-secret', refresh_token 'test-refresh', is_test true);
+
+query TTTT
+SELECT watchlist, group_name, symbol, instrument_type FROM tastytrade.main.watchlists() ORDER BY symbol;
+----
+Tech	main	AAPL	Equity
+Tech	main	QQQ	Equity
+
+query TTTT
+SELECT watchlist, group_name, symbol, instrument_type FROM tastytrade.main.public_watchlists() ORDER BY watchlist, symbol;
+----
+Crypto	default	BTC/USD	Cryptocurrency
+Liquid ETFs	default	QQQ	NULL
+Liquid ETFs	default	SPY	Equity
+
+query TT
+SELECT date, day_type FROM tastytrade.main.market_calendar() ORDER BY date;
+----
+2026-11-27	half_day
+2026-12-25	holiday
+2027-01-01	holiday
+
+query TTTT
+SELECT instrument_collection, status, next_session_date, next_open_at = TIMESTAMPTZ '2026-11-24 14:30:00+00'
+FROM tastytrade.main.market_sessions();
+----
+Equity	Closed	2026-11-24	true
+
+query TT
+SELECT instrument_collection, status FROM tastytrade.main.market_sessions(exchanges => ['Equity', 'CME']) ORDER BY 1;
+----
+CME	Open
+Equity	Closed
+
+statement error
+SELECT * FROM tastytrade.main.market_sessions(exchanges => ['NASDAQ']);
+----
+<REGEX>:.*not a valid exchange.*

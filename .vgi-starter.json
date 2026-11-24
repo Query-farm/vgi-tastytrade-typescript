@@ -13,5 +13,8 @@
   "optional_files": [
     ".github/workflows/nightly.yml",
     ".github/dependabot.yml"
-  ]
+  ],
+  "name": "tastytrade",
+  "repo": "Query-farm/vgi-tastytrade-typescript",
+  "initialized": "2026-11-23"
 }

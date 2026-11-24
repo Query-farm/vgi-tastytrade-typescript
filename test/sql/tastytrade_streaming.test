@@ -1,0 +1,78 @@
+# name: test/sql/tastytrade_streaming.test
+# description: DXLink quotes, greeks, candles and time & sale against the mock streamer
+# group: [tastytrade]
+#
+# Runs offline against test/mock_tastytrade/server.ts (ci/run-integration.sh
+# starts it and points the worker at it with VGI_TASTYTRADE_API_URL).
+
+require vgi
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_MOCK_API
+
+statement ok
+ATTACH 'tastytrade' (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret 'test-secret', refresh_token 'test-refresh', is_test true);
+
+# One row per input row; a symbol without a valid quote (NaN bid) stays NULL.
+query TTTRR
+SELECT t.s, q.bid_price, q.ask_price, q.bid_size, q.ask_size
+FROM (VALUES ('SPY'), ('QQQ'), ('NOBID')) t(s), LATERAL tastytrade.main.quotes(t.s) q ORDER BY 1;
+----
+NOBID	NULL	NULL	NULL	NULL
+QQQ	510.500000000000	510.550000000000	100.0	200.0
+SPY	600.100000000000	600.120000000000	300.0	0.0
+
+query TTRRR
+SELECT symbol, price, volatility, delta, theta FROM tastytrade.main.greeks('.SPY261218C600');
+----
+.SPY261218C600	12.750000000000	0.18	0.52	-0.2
+
+# Bars inside [start_time, end_time]; the empty no-trade bar is dropped unless
+# include_empty, and an over-precise vwap is rounded to the column scale.
+query TITTI
+SELECT symbol, epoch(time)::BIGINT, open, vwap, count
+FROM tastytrade.main.candles('SPY', period => '5m', start_time => TIMESTAMP '2026-11-20 00:00:00') ORDER BY time;
+----
+SPY	1795185000	600.000000000000	600.250000000000	20
+SPY	1795185300	600.500000000000	600.750000000000	30
+SPY	1795185600	601.000000000000	601.123456789012	40
+
+query I
+SELECT count(*) FROM tastytrade.main.candles('SPY', period => '5m',
+  start_time => TIMESTAMP '2026-11-20 00:00:00', end_time => TIMESTAMP '2026-11-20 14:35:00');
+----
+2
+
+query I
+SELECT count(*) FROM tastytrade.main.candles('SPY', period => '5m',
+  start_time => TIMESTAMP '2026-11-20 00:00:00', include_empty => true);
+----
+4
+
+query TI
+SELECT c.symbol, count(*)
+FROM (VALUES ('SPY'), ('QQQ')) t(s), LATERAL tastytrade.main.candles(t.s, period => '5m', start_time => TIMESTAMP '2026-11-20 00:00:00') c
+GROUP BY 1 ORDER BY 1;
+----
+QQQ	3
+SPY	3
+
+statement error
+SELECT * FROM tastytrade.main.candles('SPY', period => '5 minutes');
+----
+<REGEX>:.*
+
+query TTIT
+SELECT symbol, price, size, aggressor_side FROM tastytrade.main.time_and_sales('SPY', duration => 0.5) ORDER BY time;
+----
+SPY	600.110000000000	100	BUY
+SPY	600.100000000000	50	SELL
+
+statement error
+SELECT * FROM tastytrade.main.time_and_sales('SPY', duration => 120);
+----
+<REGEX>:.*

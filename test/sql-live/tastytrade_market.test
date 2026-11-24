@@ -1,0 +1,55 @@
+# name: test/sql-live/tastytrade_market.test
+# description: Market calendar and market-session status from the live API
+# group: [vgi_tastytrade]
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_CLIENT_SECRET
+
+require-env TASTYTRADE_REFRESH_TOKEN
+
+require-env TASTYTRADE_IS_TEST
+
+require vgi
+
+statement ok
+ATTACH 'tastytrade' AS tastytrade (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+# The worker reads credentials only from a DuckDB secret (never its environment);
+# the tastytrade secret type exists once the worker is attached.
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret '{TASTYTRADE_CLIENT_SECRET}', refresh_token '{TASTYTRADE_REFRESH_TOKEN}', is_test {TASTYTRADE_IS_TEST});
+
+# ---------------------------------------------------------------------------
+# market_calendar — the exchange calendar always lists holidays/half-days.
+# ---------------------------------------------------------------------------
+query I
+SELECT count(*) >= 1 FROM tastytrade.market_calendar();
+----
+true
+
+# day_type is one of the two documented values.
+query I
+SELECT coalesce(bool_and(day_type IN ('holiday', 'half_day')), true) FROM tastytrade.market_calendar();
+----
+true
+
+# ---------------------------------------------------------------------------
+# market_sessions — one row per instrument collection / exchange.
+# ---------------------------------------------------------------------------
+query I
+SELECT count(*) >= 1 FROM tastytrade.market_sessions();
+----
+true
+
+# Every session row identifies its instrument collection.
+query I
+SELECT coalesce(bool_and(instrument_collection IS NOT NULL), true) FROM tastytrade.market_sessions();
+----
+true
+
+# Scoped to the equity exchange, at least the Equity collection is present.
+query I
+SELECT count(*) >= 1 FROM tastytrade.market_sessions(exchanges => ['Equity']);
+----
+true

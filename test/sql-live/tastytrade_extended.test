@@ -1,0 +1,159 @@
+# name: test/sql-live/tastytrade_extended.test
+# description: Live checks for orders, customer, extra instruments, corporate events, rates and more DXLink events
+# group: [vgi_tastytrade]
+#
+# Account-agnostic invariants only: the runner's TASTYTRADE_* environment becomes
+# the DuckDB `tastytrade` secret. Market-data assertions tolerate a closed market.
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_CLIENT_SECRET
+
+require-env TASTYTRADE_REFRESH_TOKEN
+
+require-env TASTYTRADE_IS_TEST
+
+require vgi
+
+statement ok
+ATTACH 'tastytrade' AS tastytrade (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret '{TASTYTRADE_CLIENT_SECRET}', refresh_token '{TASTYTRADE_REFRESH_TOKEN}', is_test {TASTYTRADE_IS_TEST});
+
+# Order history pages through every page; ids are unique; a filled order's legs
+# have no remaining quantity.
+query I
+SELECT count(*) = count(DISTINCT id) FROM tastytrade.main.orders();
+----
+true
+
+query I
+SELECT coalesce(bool_and(remaining_quantity = 0 AND fill_count > 0), true) FROM tastytrade.main.order_legs(status => 'Filled');
+----
+true
+
+query I
+SELECT count(*) >= 0 FROM tastytrade.main.orders(live => true);
+----
+true
+
+query I
+SELECT count(*) >= 0 FROM tastytrade.main.complex_orders();
+----
+true
+
+query I
+SELECT count(*) FROM tastytrade.main.customer();
+----
+1
+
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM tastytrade.main.customer())
+WHERE column_name SIMILAR TO '.*(tax|birth|address|phone|worth|income|suitability).*';
+----
+0
+
+query I
+SELECT count(*) > 0 AND count(*) FILTER (WHERE active_month) = 1 FROM tastytrade.main.future_contracts('ES');
+----
+true
+
+query I
+SELECT count(*) = 1 FROM (SELECT symbol FROM tastytrade.main.future_option_chain('/ES') ORDER BY expiration_date, strike_price LIMIT 1) c,
+  LATERAL tastytrade.main.future_options(c.symbol);
+----
+true
+
+query I
+SELECT count(*) > 0 AND bool_and(call IS NOT NULL AND put IS NOT NULL) FROM tastytrade.main.nested_future_option_chain('/ES');
+----
+true
+
+query I
+SELECT count(*) > 0 FROM tastytrade.main.all_future_option_products() WHERE future_root_symbol = '/ES';
+----
+true
+
+query I
+SELECT count(*) > 0 AND bool_and(streamer_symbol IS NOT NULL) FROM tastytrade.main.currency_pairs();
+----
+true
+
+query I
+SELECT count(*) > 0 FROM tastytrade.main.quantity_precisions();
+----
+true
+
+query I
+SELECT count(*) > 0 AND bool_and(amount > 0) FROM tastytrade.main.dividends('SPY');
+----
+true
+
+query I
+SELECT count(*) > 0 FROM tastytrade.main.earnings('AAPL', start_date => DATE '2024-01-01');
+----
+true
+
+query I
+SELECT count(*) = 1 FROM tastytrade.main.earnings_report('AAPL');
+----
+true
+
+query I
+SELECT count(*) > 0 FROM tastytrade.main.option_expiration_iv('SPY');
+----
+true
+
+query I
+SELECT risk_free_rate BETWEEN 0 AND 0.25 FROM tastytrade.main.risk_free_rate();
+----
+true
+
+query I
+SELECT count(*) FROM tastytrade.main.market_calendar(exchange => 'CME');
+----
+<REGEX>:[1-9][0-9]*
+
+query I
+SELECT count(*) > 0 FROM tastytrade.main.pairs_watchlists();
+----
+true
+
+# DXLink snapshots: one row per input; values present when the feed publishes them.
+query I
+SELECT count(*) = 2 AND coalesce(bool_and(prev_day_close_price > 0), true) FROM (VALUES ('SPY'), ('QQQ')) t(s), LATERAL tastytrade.main.summaries(t.s);
+----
+true
+
+query I
+SELECT coalesce(bool_and(high_52_week_price >= low_52_week_price), true) FROM tastytrade.main.profiles('SPY');
+----
+true
+
+query I
+SELECT count(*) FROM tastytrade.main.underlying_stats('SPY');
+----
+1
+
+query I
+SELECT count(*) = 1 FROM (SELECT streamer_symbol FROM tastytrade.main.option_chain('SPY') WHERE option_type = 'C' AND days_to_expiration > 0 ORDER BY expiration_date, strike_price LIMIT 1) c,
+  LATERAL tastytrade.main.theo_prices(c.streamer_symbol);
+----
+true
+
+query I
+SELECT count(*) = 1 AND coalesce(bool_and(price > 0), true) FROM tastytrade.main.trades('SPY');
+----
+true
+
+# New filters on existing functions.
+query I
+SELECT coalesce(bool_and(transaction_type = 'Trade'), true) FROM tastytrade.main.transactions(transaction_type => 'Trade');
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM tastytrade.main.positions(include_closed => true)) >= (SELECT count(*) FROM tastytrade.main.positions());
+----
+true

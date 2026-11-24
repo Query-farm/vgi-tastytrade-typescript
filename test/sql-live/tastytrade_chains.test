@@ -1,0 +1,96 @@
+# name: test/sql-live/tastytrade_chains.test
+# description: Option-chain reference data (equity + future options) from the live API
+# group: [vgi_tastytrade]
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_CLIENT_SECRET
+
+require-env TASTYTRADE_REFRESH_TOKEN
+
+require-env TASTYTRADE_IS_TEST
+
+require vgi
+
+statement ok
+ATTACH 'tastytrade' AS tastytrade (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+# The worker reads credentials only from a DuckDB secret (never its environment);
+# the tastytrade secret type exists once the worker is attached.
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret '{TASTYTRADE_CLIENT_SECRET}', refresh_token '{TASTYTRADE_REFRESH_TOKEN}', is_test {TASTYTRADE_IS_TEST});
+
+# ---------------------------------------------------------------------------
+# option_chain — SPY has a large, stable equity option chain.
+# ---------------------------------------------------------------------------
+query I
+SELECT count(*) >= 1 FROM tastytrade.option_chain('SPY');
+----
+true
+
+# Every row shares the requested underlying.
+query I
+SELECT coalesce(bool_and(underlying_symbol = 'SPY'), true) FROM tastytrade.option_chain('SPY');
+----
+true
+
+# option_type is always a call or put; strikes are positive.
+query I
+SELECT coalesce(bool_and(option_type IN ('C', 'P') AND strike_price > 0), true)
+FROM tastytrade.option_chain('SPY');
+----
+true
+
+# Every option carries an OCC symbol and a DXLink streamer symbol (used to join
+# to greeks()).
+query I
+SELECT coalesce(bool_and(symbol IS NOT NULL AND streamer_symbol IS NOT NULL), true)
+FROM tastytrade.option_chain('SPY');
+----
+true
+
+# ---------------------------------------------------------------------------
+# nested_option_chain — one row per (expiration, strike) with call/put symbols.
+# ---------------------------------------------------------------------------
+query I
+SELECT count(*) >= 1 FROM tastytrade.nested_option_chain('SPY');
+----
+true
+
+query I
+SELECT coalesce(bool_and(strike_price > 0 AND (call IS NOT NULL OR put IS NOT NULL)), true)
+FROM tastytrade.nested_option_chain('SPY');
+----
+true
+
+# ---------------------------------------------------------------------------
+# future_option_chain — /ES (E-mini S&P 500 future) has active options.
+# ---------------------------------------------------------------------------
+query I
+SELECT count(*) >= 1 FROM tastytrade.future_option_chain('/ES');
+----
+true
+
+query I
+SELECT coalesce(bool_and(option_type IN ('C', 'P') AND streamer_symbol IS NOT NULL), true)
+FROM tastytrade.future_option_chain('/ES');
+----
+true
+
+# ---------------------------------------------------------------------------
+# LATERAL fan-out — each input row gets its own whole chain (1 -> N rows per
+# input, batched input), and a repeated underlying is served for every row.
+# ---------------------------------------------------------------------------
+query II
+SELECT u.sym, count(*) > 100
+FROM (VALUES ('SPY'), ('QQQ'), ('SPY')) u(sym), LATERAL tastytrade.option_chain(u.sym) c
+GROUP BY u.sym ORDER BY u.sym;
+----
+QQQ	true
+SPY	true
+
+query I
+SELECT bool_and(c.underlying_symbol = u.sym)
+FROM (VALUES ('SPY'), ('QQQ')) u(sym), LATERAL tastytrade.option_chain(u.sym) c;
+----
+true

@@ -4,13 +4,10 @@
 # contract with `vgi-lint spec`.
 
 # The worker to attach, relative to this directory. Build it first with `make build`.
-location = "bin/vgi-starter-worker"
+location = "bin/vgi-tastytrade-worker"
 
-# template-only:start
+# Gate at "info": every finding fails.
 fail_on = "info"
-# template-only:end
-# Fail on warnings while you build. Raise this to "info" before you publish the worker.
-# fork-only: fail_on = "warning"
 
 # Waive a finding only with a kind and a reason, so the waiver can be audited:
 #   domain-exemption  permanent and legitimate for this worker
@@ -18,7 +15,9 @@ fail_on = "info"
 #   timing            slow or flaky because of the environment, not the metadata
 #   tooling-bug       the linter is wrong; report it upstream
 ignore = [
-  # { code = "VGI146", kind = "domain-exemption", reason = "every entry point needs a key" },
+  { code = "VGI117", kind = "domain-exemption", reason = "one schema keeps the Python vgi-tastytrade SQL surface (tastytrade.main.<fn>) callable unchanged; vgi.categories splits the 52 functions into six navigation groups" },
+  { code = "VGI509", kind = "domain-exemption", reason = "every function reads a tastytrade account over OAuth, so no example is runnable without the caller's own credentials" },
+  { code = "VGI311", kind = "domain-exemption", reason = "kept as functions to match the SQL surface of the Python vgi-tastytrade worker, where function-backed tables crashed the signed extension at scan time; every one needs the caller's OAuth secret" },
 ]
 
 # Adopting the gate on a worker that already has findings? Record them once with

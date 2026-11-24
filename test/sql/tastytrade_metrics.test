@@ -1,0 +1,49 @@
+# name: test/sql/tastytrade_metrics.test
+# description: Market metrics and the REST market-data snapshot
+# group: [tastytrade]
+#
+# Runs offline against test/mock_tastytrade/server.ts (ci/run-integration.sh
+# starts it and points the worker at it with VGI_TASTYTRADE_API_URL).
+
+require vgi
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_MOCK_API
+
+statement ok
+ATTACH 'tastytrade' (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret 'test-secret', refresh_token 'test-refresh', is_test true);
+
+# The mock rate-limits the first metrics request (429); the worker retries.
+query TRRT
+SELECT symbol, implied_volatility_index_rank, beta, market_cap
+FROM (VALUES ('SPY'), ('QQQ'), ('NONE')) t(s), LATERAL tastytrade.main.market_metrics(t.s) ORDER BY 1;
+----
+QQQ	0.5	1.2	300000000000.123456789012
+SPY	0.306841046	1.0	600000000000.000000000000
+
+query TI
+SELECT symbol, liquidity_rating FROM tastytrade.main.market_metrics('SPY');
+----
+SPY	4
+
+query TTTT
+SELECT symbol, bid, ask, updated_at = TIMESTAMPTZ '2026-11-20 21:00:00+00'
+FROM (VALUES ('SPY'), ('AAPL')) t(s), LATERAL tastytrade.main.market_snapshot(t.s, instrument_type => 'equity') ORDER BY 1;
+----
+AAPL	230.000000000000	230.050000000000	true
+SPY	600.100000000000	600.120000000000	true
+
+statement error
+SELECT * FROM tastytrade.main.market_snapshot('SPY', instrument_type => 'bond');
+----
+<REGEX>:.*
+
+# A 403 explains that the grant lacks REST market-data access.
+statement error
+SELECT * FROM tastytrade.main.market_snapshot('SPX', instrument_type => 'index');
+----
+<REGEX>:.*market-data access.*

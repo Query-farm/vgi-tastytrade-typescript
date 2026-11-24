@@ -9,7 +9,7 @@
 const LEVELS = ["debug", "info", "warn", "error"] as const;
 export type LogLevel = (typeof LEVELS)[number];
 
-let threshold: number = LEVELS.indexOf(parseLevel(process.env.LOG_LEVEL) ?? "info");
+let threshold: number = LEVELS.indexOf(parseLevel(globalThis.process?.env?.LOG_LEVEL) ?? "info");
 
 /** Parse a level name, or return undefined if it isn't one. */
 export function parseLevel(value: string | undefined): LogLevel | undefined {
@@ -24,7 +24,11 @@ export function setLogLevel(level: LogLevel): void {
 
 function write(level: LogLevel, message: string): void {
   if (LEVELS.indexOf(level) < threshold) return;
-  process.stderr.write(`${new Date().toISOString()} ${level.toUpperCase()} ${message}\n`);
+  const line = `${new Date().toISOString()} ${level.toUpperCase()} ${message}`;
+  // workerd (Cloudflare) has no process.stderr; its console goes to the Workers log.
+  const stderr = globalThis.process?.stderr;
+  if (stderr?.write) stderr.write(`${line}\n`);
+  else console.error(line);
 }
 
 export const log = {

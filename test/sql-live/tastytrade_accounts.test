@@ -1,0 +1,50 @@
+# name: test/sql-live/tastytrade_accounts.test
+# description: Account, balance, and position data for the example account
+# group: [vgi_tastytrade]
+#
+# Account-specific. The runner's TASTYTRADE_* environment becomes the DuckDB
+# `tastytrade` secret below (use a sandbox/example account). Add your own
+# account-specific assertions below; pass a default account with the ATTACH
+# `account_number` option if you need one.
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_CLIENT_SECRET
+
+require-env TASTYTRADE_REFRESH_TOKEN
+
+require-env TASTYTRADE_IS_TEST
+
+require vgi
+
+statement ok
+ATTACH 'tastytrade' AS tastytrade (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+# The worker reads credentials only from a DuckDB secret (never its environment);
+# the tastytrade secret type exists once the worker is attached.
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret '{TASTYTRADE_CLIENT_SECRET}', refresh_token '{TASTYTRADE_REFRESH_TOKEN}', is_test {TASTYTRADE_IS_TEST});
+
+# The session exposes at least one account.
+query I
+SELECT count(*) >= 1 FROM tastytrade.accounts();
+----
+true
+
+# Balances return exactly one row for the default (first) account.
+query I
+SELECT count(*) FROM tastytrade.balances();
+----
+1
+
+# Net liquidating value is non-negative for a funded account.
+query I
+SELECT coalesce(net_liquidating_value >= 0, true) FROM tastytrade.balances();
+----
+true
+
+# Positions return a well-formed (possibly empty) table.
+query I
+SELECT count(*) >= 0 FROM tastytrade.positions();
+----
+true

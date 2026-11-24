@@ -1,16 +1,232 @@
-# Private graders for the public vgi.agent_test_tasks in the worker's catalog metadata.
-# `vgi-lint lint --ai` runs an agent on each prompt and grades it with check_sql.
-# See https://github.com/Query-farm/vgi-lint-check (VGI920).
+# Private grader fields for the public vgi.agent_test_tasks (src/meta.ts), keyed by
+# task name. vgi-lint-check auto-discovers this file; it is kept out of the catalog
+# tag so graded answers aren't exposed to the agent under test (VGI416). Reference
+# SQL needs live OAuth credentials to execute (`vgi-lint lint --ai`); a plain
+# `vgi-lint lint` only parses it for coverage.
 tasks:
-  - name: formal_greeting
-    reference_sql: SELECT starter.main.greet('Grace', 'formal') AS greeting
-  - name: sum_of_squares
-    reference_sql: SELECT sum(squared) AS total FROM starter.main.sequence_table(10)
-  - name: stepped_sequence
-    reference_sql: SELECT n FROM starter.main.sequence_table(4, step := 5) ORDER BY n
-  # Reads the public demo API (https://vgi-starter-api.query-farm.services/v1).
-  - name: items_per_category
-    check_sql: >-
-      SELECT count(*) = 3 AND sum(items) = 25
-      FROM (SELECT category, count(*) AS items
-            FROM starter.main.fetch_items('https://vgi-starter-api.query-farm.services/v1') GROUP BY category)
+  - name: list_accounts
+    success_criteria: Lists at least one tastytrade account number (nicknames may be null).
+    reference_sql: SELECT account_number, nickname FROM tastytrade.main.accounts()
+    unordered: true
+  - name: open_positions
+    success_criteria: >-
+      Reports open positions with their symbols and account numbers, or correctly
+      states there are no open positions.
+    reference_sql: SELECT account_number, symbol, quantity FROM tastytrade.main.positions()
+    unordered: true
+  - name: spy_iv_rank
+    success_criteria: >-
+      States SPY's implied-volatility index rank as a numeric value (from the
+      market_metrics function).
+    reference_sql: >-
+      SELECT implied_volatility_index_rank FROM tastytrade.main.market_metrics('SPY')
+  - name: qqq_5m_bars
+    success_criteria: >-
+      Returns today's QQQ 5-minute bars — multiple rows, each with a timestamp and
+      open/high/low/close values.
+    reference_sql: >-
+      SELECT time, open, high, low, close FROM tastytrade.main.candles('QQQ', period => '5m')
+      ORDER BY time
+  - name: find_apple_symbol
+    success_criteria: Identifies AAPL as Apple's ticker symbol.
+    reference_sql: SELECT symbol, description FROM tastytrade.main.search(query => 'apple')
+    unordered: true
+  - name: market_open
+    success_criteria: >-
+      States whether the equities market is currently open and/or when its next
+      session opens.
+    reference_sql: >-
+      SELECT instrument_collection, status, next_open_at FROM tastytrade.main.market_sessions()
+    unordered: true
+  - name: net_liq_trend
+    success_criteria: "Reports net liquidating value over roughly the last six months, as a series or its change."
+    reference_sql: >-
+      SELECT account_number, time, close FROM tastytrade.main.nlv_history(lookback => INTERVAL '6 months') ORDER BY account_number, time
+    unordered: true
+  - name: recent_trades
+    success_criteria: "Lists up to ten recent transactions with their type, symbol and net value."
+    reference_sql: >-
+      SELECT executed_at, transaction_type, symbol, net_value FROM tastytrade.main.transactions() ORDER BY executed_at DESC LIMIT 10
+  - name: todays_fees
+    success_criteria: "States today's total fees per account (a signed amount, possibly zero)."
+    reference_sql: >-
+      SELECT account_number, total_fees FROM tastytrade.main.total_fees()
+    unordered: true
+  - name: daily_balances
+    success_criteria: "Returns one end-of-day net liquidating value per day since 2026-01-01."
+    reference_sql: >-
+      SELECT account_number, snapshot_date, net_liquidating_value FROM tastytrade.main.balance_snapshots(start_date => DATE '2026-01-01') ORDER BY account_number, snapshot_date
+    unordered: true
+  - name: margin_health
+    success_criteria: "Reports, per account, net liquidating value, margin requirement and the margin-call flag."
+    reference_sql: >-
+      SELECT b.account_number, b.net_liquidating_value, m.margin_requirement, t.is_in_margin_call FROM tastytrade.main.balances() b JOIN tastytrade.main.margin_requirements() m USING (account_number) JOIN tastytrade.main.trading_status() t USING (account_number)
+    unordered: true
+  - name: etf_count
+    success_criteria: "Gives the count of active equities flagged as ETFs."
+    reference_sql: >-
+      SELECT count(*) AS etfs FROM tastytrade.main.all_equities() WHERE is_etf
+  - name: qqq_is_etf
+    success_criteria: "States that QQQ is an ETF and gives its streamer symbol."
+    reference_sql: >-
+      SELECT symbol, is_etf, streamer_symbol FROM tastytrade.main.equities('QQQ')
+  - name: bitcoin_tick
+    success_criteria: "States BTC/USD's tick size."
+    reference_sql: >-
+      SELECT symbol, tick_size FROM tastytrade.main.cryptocurrencies('BTC/USD')
+  - name: crypto_count
+    success_criteria: "Gives the number of tradeable cryptocurrencies."
+    reference_sql: >-
+      SELECT count(*) AS coins FROM tastytrade.main.all_cryptocurrencies()
+  - name: es_product
+    success_criteria: "States /ES's tick size and notional multiplier."
+    reference_sql: >-
+      SELECT root_symbol, tick_size, notional_multiplier FROM tastytrade.main.all_future_products() WHERE root_symbol = '/ES'
+  - name: esz6_expiry
+    success_criteria: "States the /ESZ6 expiration date."
+    reference_sql: >-
+      SELECT symbol, expiration_date FROM tastytrade.main.futures('/ESZ6')
+  - name: spy_expirations
+    success_criteria: "Gives the number of distinct SPY option expirations."
+    reference_sql: >-
+      SELECT count(DISTINCT expiration_date) AS expirations FROM tastytrade.main.option_chain('SPY')
+  - name: spy_nearest_straddle
+    success_criteria: "Lists strikes of the nearest SPY expiration with both call and put symbols."
+    reference_sql: >-
+      SELECT strike_price, call, put FROM tastytrade.main.nested_option_chain('SPY') WHERE expiration_date = (SELECT min(expiration_date) FROM tastytrade.main.nested_option_chain('SPY')) ORDER BY strike_price
+  - name: first_spy_option
+    success_criteria: "Gives the strike, expiration and settlement type of the earliest-expiring, lowest-strike SPY contract."
+    reference_sql: >-
+      SELECT o.strike_price, o.expiration_date, o.settlement_type FROM (SELECT symbol FROM tastytrade.main.option_chain('SPY') ORDER BY expiration_date, strike_price LIMIT 1) c, LATERAL tastytrade.main.options(c.symbol) o
+  - name: es_option_count
+    success_criteria: "Gives the number of listed /ES future-option contracts."
+    reference_sql: >-
+      SELECT count(*) AS contracts FROM tastytrade.main.future_option_chain('/ES')
+  - name: spy_bid_ask
+    success_criteria: "States SPY's current bid and ask prices."
+    reference_sql: >-
+      SELECT symbol, bid_price, ask_price FROM tastytrade.main.quotes('SPY')
+  - name: spy_day_range
+    success_criteria: "States SPY's day high and day low."
+    reference_sql: >-
+      SELECT symbol, day_high, day_low FROM tastytrade.main.market_snapshot('SPY')
+  - name: nearest_call_delta
+    success_criteria: "States the delta of that SPY call."
+    reference_sql: >-
+      SELECT g.delta FROM (SELECT streamer_symbol FROM tastytrade.main.option_chain('SPY') WHERE option_type = 'C' ORDER BY expiration_date, strike_price LIMIT 1) c, LATERAL tastytrade.main.greeks(c.streamer_symbol) g
+  - name: spy_prints
+    success_criteria: "Reports a trade count and average price for a short live capture of SPY prints."
+    reference_sql: >-
+      SELECT count(*) AS trades, avg(price) AS avg_price FROM tastytrade.main.time_and_sales('SPY', duration => 5)
+  - name: warrant_lookup
+    success_criteria: "States the listed market of RXRXW."
+    reference_sql: >-
+      SELECT symbol, listed_market FROM tastytrade.main.warrants('RXRXW')
+  - name: my_watchlists
+    success_criteria: "Lists the symbols on the user's private watchlists, or says there are none."
+    reference_sql: >-
+      SELECT watchlist, symbol FROM tastytrade.main.watchlists()
+    unordered: true
+  - name: public_lists
+    success_criteria: "Lists the names of tastytrade's public watchlists."
+    reference_sql: >-
+      SELECT DISTINCT watchlist FROM tastytrade.main.public_watchlists()
+    unordered: true
+  - name: next_holiday
+    success_criteria: "States the next market holiday date on or after today."
+    reference_sql: >-
+      SELECT min(date) AS next_holiday FROM tastytrade.main.market_calendar() WHERE day_type = 'holiday' AND date >= current_date
+  - name: order_outcomes
+    success_criteria: "Reports counts of filled and cancelled orders from the order history."
+    reference_sql: >-
+      SELECT status, count(*) AS orders FROM tastytrade.main.orders() WHERE status IN ('Filled', 'Cancelled') GROUP BY status
+    unordered: true
+  - name: working_orders
+    success_criteria: "Lists today's live orders, or says there are none."
+    reference_sql: >-
+      SELECT id, underlying_symbol, status, legs FROM tastytrade.main.orders(live => true)
+    unordered: true
+  - name: last_fill_price
+    success_criteria: "States the average fill price of the most recently filled order leg."
+    reference_sql: >-
+      SELECT symbol, average_fill_price FROM tastytrade.main.order_legs(status => 'Filled') ORDER BY last_filled_at DESC LIMIT 1
+  - name: bracket_orders
+    success_criteria: "Lists complex orders with their child-order statuses, or says there are none."
+    reference_sql: >-
+      SELECT id, type, statuses FROM tastytrade.main.complex_orders()
+    unordered: true
+  - name: whoami
+    success_criteria: "Names the customer and states whether quotes are delayed."
+    reference_sql: >-
+      SELECT first_name, last_name, has_delayed_quotes FROM tastytrade.main.customer()
+  - name: es_active_contract
+    success_criteria: "Lists /ES contracts and identifies the active-month contract."
+    reference_sql: >-
+      SELECT symbol, expiration_date, active_month FROM tastytrade.main.future_contracts('ES') ORDER BY expiration_date
+  - name: es_option_multiplier
+    success_criteria: "States the multiplier of the earliest-expiring /ES option contract."
+    reference_sql: >-
+      SELECT o.symbol, o.multiplier FROM (SELECT symbol FROM tastytrade.main.future_option_chain('/ES') ORDER BY expiration_date, strike_price LIMIT 1) c, LATERAL tastytrade.main.future_options(c.symbol) o
+  - name: es_strikes_per_expiry
+    success_criteria: "Gives a strike count for each of the five nearest /ES option expirations."
+    reference_sql: >-
+      SELECT expiration_date, count(*) AS strikes FROM tastytrade.main.nested_future_option_chain('/ES') GROUP BY expiration_date ORDER BY expiration_date LIMIT 5
+  - name: es_option_products
+    success_criteria: "Lists the option product roots whose underlying future is /ES."
+    reference_sql: >-
+      SELECT root_symbol, expiration_type FROM tastytrade.main.all_future_option_products() WHERE future_root_symbol = '/ES'
+    unordered: true
+  - name: fx_pairs
+    success_criteria: "Lists available currency pairs."
+    reference_sql: >-
+      SELECT symbol, description FROM tastytrade.main.currency_pairs()
+    unordered: true
+  - name: btc_quantity_decimals
+    success_criteria: "States the quantity decimal precision for BTC/USD."
+    reference_sql: >-
+      SELECT value FROM tastytrade.main.quantity_precisions() WHERE symbol = 'BTC/USD'
+  - name: spy_dividends_2025
+    success_criteria: "States SPY's total 2025 dividends per share."
+    reference_sql: >-
+      SELECT sum(amount) AS total FROM tastytrade.main.dividends('SPY') WHERE year(occurred_date) = 2025
+  - name: aapl_eps_history
+    success_criteria: "Lists Apple's reported EPS by report date since 2024-01-01."
+    reference_sql: >-
+      SELECT occurred_date, eps FROM tastytrade.main.earnings('AAPL', start_date => DATE '2024-01-01') ORDER BY occurred_date
+  - name: aapl_next_earnings
+    success_criteria: "States Apple's expected earnings date and consensus estimate."
+    reference_sql: >-
+      SELECT expected_report_date, time_of_day, consensus_estimate FROM tastytrade.main.earnings_report('AAPL')
+  - name: spy_iv_term_structure
+    success_criteria: "Lists implied volatility per standard SPY expiration."
+    reference_sql: >-
+      SELECT expiration_date, implied_volatility FROM tastytrade.main.option_expiration_iv('SPY') WHERE option_chain_type = 'Standard' ORDER BY expiration_date
+  - name: risk_free
+    success_criteria: "States tastytrade's current risk-free rate."
+    reference_sql: >-
+      SELECT risk_free_rate FROM tastytrade.main.risk_free_rate()
+  - name: spy_prev_close
+    success_criteria: "States SPY's previous close and today's high and low."
+    reference_sql: >-
+      SELECT prev_day_close_price, day_high_price, day_low_price FROM tastytrade.main.summaries('SPY')
+  - name: spy_52_week
+    success_criteria: "States SPY's 52-week high and low prices."
+    reference_sql: >-
+      SELECT high_52_week_price, low_52_week_price FROM tastytrade.main.profiles('SPY')
+  - name: spy_put_call
+    success_criteria: "States SPY's put/call ratio, or reports that the feed publishes none."
+    reference_sql: >-
+      SELECT put_call_ratio FROM tastytrade.main.underlying_stats('SPY')
+  - name: call_theo_value
+    success_criteria: "States the theoretical price of that call."
+    reference_sql: >-
+      SELECT t.price FROM (SELECT streamer_symbol FROM tastytrade.main.option_chain('SPY') WHERE option_type = 'C' ORDER BY expiration_date, strike_price LIMIT 1) c, LATERAL tastytrade.main.theo_prices(c.streamer_symbol) t
+  - name: spy_last_trade
+    success_criteria: "States SPY's last trade price and day volume."
+    reference_sql: >-
+      SELECT price, day_volume FROM tastytrade.main.trades('SPY')
+  - name: published_pairs
+    success_criteria: "Lists the published pair trades with both legs."
+    reference_sql: >-
+      SELECT watchlist, left_symbol, right_symbol FROM tastytrade.main.pairs_watchlists()
+    unordered: true

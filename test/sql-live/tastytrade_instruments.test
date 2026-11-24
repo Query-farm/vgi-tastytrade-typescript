@@ -1,0 +1,43 @@
+# name: test/sql-live/tastytrade_instruments.test
+# description: Instrument reference data (equities, option chains) from the live API
+# group: [vgi_tastytrade]
+
+require-env TASTYTRADE_WORKER
+
+require-env TASTYTRADE_CLIENT_SECRET
+
+require-env TASTYTRADE_REFRESH_TOKEN
+
+require-env TASTYTRADE_IS_TEST
+
+require vgi
+
+statement ok
+ATTACH 'tastytrade' AS tastytrade (TYPE vgi, LOCATION '{TASTYTRADE_WORKER}');
+
+# The worker reads credentials only from a DuckDB secret (never its environment);
+# the tastytrade secret type exists once the worker is attached.
+statement ok
+CREATE SECRET tt (TYPE tastytrade, client_secret '{TASTYTRADE_CLIENT_SECRET}', refresh_token '{TASTYTRADE_REFRESH_TOKEN}', is_test {TASTYTRADE_IS_TEST});
+
+# SPY is a well-known ETF; its reference data is stable.
+query I
+SELECT count(*) >= 1 FROM tastytrade.equities('SPY');
+----
+true
+
+query I
+SELECT is_etf FROM tastytrade.equities('SPY');
+----
+true
+
+query I
+SELECT instrument_type FROM tastytrade.equities('SPY');
+----
+Equity
+
+# Every option in a chain carries a streamer symbol (used to join to greeks()).
+query I
+SELECT count(*) = count(streamer_symbol) FROM tastytrade.option_chain('SPY');
+----
+true
