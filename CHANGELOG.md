@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.1
+
+VGI protocol 3.4: @query-farm/vgi ~0.52.4, @query-farm/vgi-rpc ^0.30.3, tested on
+Haybarn 2.0.1rc3. @query-farm/flechette forced to ^2.7.2 (per-batch dictionaries),
+so enum-like columns are dictionary-encoded on Cloudflare too. No SQL surface change.
+
+## 0.1.0
 
 TypeScript port of the Python [vgi-tastytrade](https://github.com/Query-farm/vgi-tastytrade)
 worker (0.2.x): the same 31 read-only table functions, argument names, result

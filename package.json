@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "name": "vgi-tastytrade-typescript",
@@ -11,8 +11,8 @@
   },
   "dependencies": {
     "@query-farm/apache-arrow": "^21.1.1",
-    "@query-farm/vgi": "~0.50.0",
-    "@query-farm/vgi-rpc": "^0.29.7"
+    "@query-farm/vgi": "~0.52.4",
+    "@query-farm/vgi-rpc": "^0.30.3"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.6",
