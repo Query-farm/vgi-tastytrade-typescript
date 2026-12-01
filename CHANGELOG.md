@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+First public release with signed binaries and image. Docker health check uses
+`HEAD /health` (hosted mode answers GET with 401). The nightly keeps one tracking issue,
+and README-only pushes skip CI. No SQL surface change.
+
 ## 0.1.1
 
 VGI protocol 3.4: @query-farm/vgi ~0.52.4, @query-farm/vgi-rpc ^0.30.3, tested on

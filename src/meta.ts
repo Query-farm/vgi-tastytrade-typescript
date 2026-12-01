@@ -10,7 +10,7 @@
 import { field, type VgiDataType, type VgiField } from "@query-farm/vgi/worker-cf";
 
 export const CATALOG_NAME = "tastytrade";
-export const VERSION = "0.1.1";
+export const VERSION = "0.1.2";
 
 export const SOURCE_URL = "https://github.com/Query-farm/vgi-tastytrade-typescript";
 
